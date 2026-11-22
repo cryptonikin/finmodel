@@ -27,6 +27,7 @@ from app.context import AppContext, load_yaml
 from app.jobs import JobResult
 from app.jobs.cleanup import META_USER_SETTINGS
 from app.logging_setup import log_context
+from app.tinvest_guard import NO_RU_IP, TInvestCountryBlocked
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ GRACE = timedelta(minutes=5)  # опоздание в пределах — об�
 RETRY_AFTER = timedelta(minutes=30)  # после ошибки повтор не раньше
 LOOKBACK_DAYS = 8
 EXIT_BUSY = 3
+TINVEST_IMPORT = "tinvest_import"
 _WEEKDAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
@@ -185,15 +187,21 @@ def run_job(ctx: AppContext, name: str, func: JobFunc, trigger: str = "manual", 
         with job_lock(ctx.settings.data_dir):
             run_id = ctx.db.start_run(name, trigger, ctx.now())
             with log_context(name, run_id):
-                log.info("старт (%s)", trigger)
+                if name != TINVEST_IMPORT:
+                    log.info("старт (%s)", trigger)
                 try:
                     result = func(ctx, trigger=trigger, **kwargs)
+                except TInvestCountryBlocked:
+                    result = JobResult("warn", NO_RU_IP, 2)
                 except Exception as exc:
                     log.exception("задача упала: %s", type(exc).__name__)
                     result = JobResult("error", f"исключение {type(exc).__name__}", 2)
                 ctx.db.finish_run(run_id, result.status, result.summary, result.rows_read, result.rows_written,
                                   ctx.now())
-                log.info("финиш: %s", result.status)
+                if result.status == "warn" and result.summary == NO_RU_IP:
+                    log.warning("%s", NO_RU_IP)
+                else:
+                    log.info("финиш: %s", result.status)
                 return result
     except LockBusy as exc:
         log.warning("%s: %s — пропуск", name, exc)
@@ -222,10 +230,26 @@ class Scheduler:
         return apply_overrides(self.base, values)
 
     def _history(self, name: str) -> tuple[datetime | None, datetime | None]:
-        return self.ctx.db.last_success(name), self.ctx.db.last_started(name)
+        retry_warning = NO_RU_IP if name == TINVEST_IMPORT else None
+        return self.ctx.db.last_success(name, retry_warning=retry_warning), self.ctx.db.last_started(name)
+
+    def _country_retry_expired(self, job: JobSchedule, now: datetime, tz: str) -> bool:
+        if job.name != TINVEST_IMPORT:
+            return False
+        zone = ZoneInfo(tz)
+        today = now.astimezone(zone).date()
+        slot = last_slot(job, now, tz)
+        if slot is None or slot.date() == today:
+            return False
+        attempt = self.ctx.db.last_run(job.name)
+        # Не повторяем вчерашний отказ после полуночи. Если первый догон был сегодня, повторы ещё разрешены.
+        return (attempt is not None and attempt.started_at >= slot and attempt.status == "warn"
+                and attempt.summary == NO_RU_IP and attempt.started_at.astimezone(zone).date() < today)
 
     def tick(self) -> list[tuple[str, str]]:
-        due = due_jobs(self.schedule(), self.ctx.now(), self._history)
+        schedule, now = self.schedule(), self.ctx.now()
+        due = [(name, trigger) for name, trigger in due_jobs(schedule, now, self._history)
+               if not self._country_retry_expired(schedule.jobs[name], now, schedule.timezone)]
         for name, trigger in due:
             if self.stop.is_set():
                 break

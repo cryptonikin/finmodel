@@ -67,6 +67,19 @@ docker compose exec scheduler python -m app cleanup --dry-run
 не выполняются одновременно. Блокировка между разными контейнерами на томе Windows (Docker Desktop) не гарантирована.
 Если задача уже идёт, команда завершится с кодом 3 («занято»), повторите позже.
 
+## Проверка страны выхода (`net-check`, Ф1 / шаг 0)
+
+После пересборки образа запустите `docker compose run --rm app net-check`. Если планировщик уже работает
+на новом образе: `docker compose exec scheduler python -m app net-check`.
+
+Код выхода: **0** — `RU`, **1** — определена другая страна, **2** — страна не определена или ошибка конфигурации.
+Команда обращается только к публичным сервисам из `config/net_check.yaml`; токены, ID таблиц и данные БД не читает,
+IP не печатает и не сохраняет. Успешный результат показывает маршрут до сервиса геолокации, а не до банка.
+
+В Казахстане включите VPN с IP РФ **на ноутбуке**, проверьте `net-check = RU` и только затем запускайте команды Т,
+когда они появятся. В Docker VPN не настраивается. Claude Code при включённом VPN может не работать — для работы
+с ним выключайте VPN. `check` от страны не зависит.
+
 ## Расписание и догон
 
 `config/schedule.yaml` (время МСК): `check` 12:30 (окно между запусками Apps Script в 12 и 13 ч), `cleanup` 21:45. Если ноутбук был выключен и слот пропущен,
@@ -80,7 +93,7 @@ docker compose exec scheduler python -m app cleanup --dry-run
 | Лист «Docker: настройки» (4 строки) | `enabled.tinvest_import`, `tinvest.period_months` (1–3), `write.dry_run`, `schedule.tinvest_import` | владелец |
 | `D:\finmodel\secrets\finmodel.env` | ID таблиц, фильтр счетов Т-Банка, `TZ` | владелец, редко |
 | Docker secrets (`D:\finmodel\secrets\…`) | ключ Google, (Ф1) токен Т-Банка | владелец, при ротации |
-| `config/*.yaml` в репо | расписание, сроки хранения, лимиты, контракт листов | через Claude Code + git |
+| `config/*.yaml` в репо | расписание, сроки хранения, лимиты, контракт листов, проверка страны | через Claude Code + git |
 
 Нет листа или неверное значение → значение из `config/settings_defaults.yaml` + предупреждение в `check`.
 Docker лист настроек **только читает**. Секретов в листе быть не может (такие значения игнорируются).
@@ -101,7 +114,7 @@ Docker лист настроек **только читает**. Секретов
 - В Ф0 сервис **ничего не пишет** в таблицы; scope Google — только `spreadsheets.readonly`.
 - Логи и отчёты маскируют всё, похожее на токен/ключ; значения секретов не выводятся даже в ошибках.
 - Перед `git push`: `.\scripts\check-secrets.ps1` (gitleaks в Docker). В контейнере Claude Code — pre-commit
-  hook detect-secrets (`scripts/install-hooks.sh`).
+  hook detect-secrets (`scripts/install-hooks.sh`). Если установленный хук не может запустить сканер, коммит блокируется.
 - Контейнер: не root (uid 10001), `read_only`, `cap_drop: ALL`, `no-new-privileges`, без портов, лимит 512 МБ.
 
 ## Разработка

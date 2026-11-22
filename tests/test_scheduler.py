@@ -1,11 +1,14 @@
 from datetime import UTC, datetime, time, timedelta
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from app.jobs import JobResult
+from app.net_check import load_net_check_config
 from app.scheduler import (
     EXIT_BUSY,
+    TINVEST_IMPORT,
     JobSchedule,
     Schedule,
     ScheduleError,
@@ -18,6 +21,7 @@ from app.scheduler import (
     parse_schedule,
     run_job,
 )
+from app.tinvest_guard import NO_RU_IP, guarded_tinvest_call
 
 MSK = ZoneInfo("Europe/Moscow")
 TZ = "Europe/Moscow"
@@ -167,3 +171,69 @@ def test_run_stops_on_signal(ctx, monkeypatch):
 
     sch.tick = tick_then_stop
     assert sch.run() == 0
+
+
+def _fake_tinvest_scheduler(ctx, tmp_path, fetch):
+    config = load_net_check_config(ctx.settings.config_dir)
+    (tmp_path / "schedule.yaml").write_text(
+        'timezone: Europe/Moscow\njobs: {tinvest_import: {at: ["21:30"]}}\n', encoding="utf-8",
+    )
+    object.__setattr__(ctx.settings, "config_dir", tmp_path)
+    bank = Mock(return_value=JobResult("ok", "готово"))
+
+    def job(_ctx, **_):
+        return guarded_tinvest_call(config, bank, fetch=fetch)
+
+    return Scheduler(ctx, jobs={TINVEST_IMPORT: job}), bank
+
+
+def test_tinvest_scheduler_country_retry_and_midnight_cutoff(ctx, tmp_path, caplog):
+    fetch = Mock(return_value=b"KZ")
+    sch, bank = _fake_tinvest_scheduler(ctx, tmp_path, fetch)
+    now = msk(2026, 11, 6, 21, 30)
+    ctx.now = lambda: now
+
+    assert sch.tick() == [(TINVEST_IMPORT, "schedule")]
+    run = ctx.db.last_run(TINVEST_IMPORT)
+    assert (run.status, run.summary) == ("warn", NO_RU_IP)
+    assert ctx.db.last_success(TINVEST_IMPORT, retry_warning=NO_RU_IP) is None
+    now += timedelta(minutes=29)
+    assert sch.tick() == []
+    for hour, minute in [(22, 0), (22, 30), (23, 0), (23, 30)]:
+        now = msk(2026, 11, 6, hour, minute)
+        assert sch.tick() == [(TINVEST_IMPORT, "catch_up")]
+    now = msk(2026, 11, 7, 0, 0)
+    assert sch.tick() == []
+    now = msk(2026, 11, 7, 21, 29)
+    assert sch.tick() == []
+    assert fetch.call_count == 5
+    bank.assert_not_called()
+    assert [r.getMessage() for r in caplog.records if r.name == "app.scheduler"] == [NO_RU_IP] * 5
+
+    fetch.return_value = b"RU"
+    now = msk(2026, 11, 7, 21, 30)
+    assert sch.tick() == [(TINVEST_IMPORT, "schedule")]
+    assert ctx.db.last_run(TINVEST_IMPORT).status == "ok"
+    now += timedelta(minutes=30)
+    assert sch.tick() == []
+    bank.assert_called_once_with()
+
+
+def test_tinvest_unattempted_slot_can_catch_up_the_next_day(ctx, tmp_path):
+    fetch = Mock(return_value=b"KZ")
+    sch, bank = _fake_tinvest_scheduler(ctx, tmp_path, fetch)
+    now = msk(2026, 11, 7, 12, 0)
+    ctx.now = lambda: now
+    assert sch.tick() == [(TINVEST_IMPORT, "catch_up")]
+    bank.assert_not_called()
+    fetch.return_value = b"RU"
+    now += timedelta(minutes=30)
+    assert sch.tick() == [(TINVEST_IMPORT, "catch_up")]
+    bank.assert_called_once_with()
+
+
+def test_other_warnings_still_complete_the_slot(ctx):
+    now = ctx.now()
+    run_id = ctx.db.start_run("check", "schedule", now)
+    ctx.db.finish_run(run_id, "warn", "обычное предупреждение", finished_at=now)
+    assert Scheduler(ctx)._history("check") == (now, now)

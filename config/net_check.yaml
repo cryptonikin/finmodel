@@ -1,0 +1,8 @@
+# Технические настройки Ф1, не из листа «Docker: настройки».
+net_check:
+  primary_url: https://ipinfo.io/country
+  fallback_url: https://ifconfig.co/country-iso
+  timeout_seconds: 10
+
+tinvest:
+  require_country: RU  # Явное "" отключает предохранитель Т; net-check по-прежнему сравнивает с RU.

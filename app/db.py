@@ -139,17 +139,28 @@ class Database:
         ).fetchall()
         return [self._row(r) for r in rows]
 
-    def last_started(self, job: str, statuses: tuple[str, ...] | None = None) -> datetime | None:
+    def last_run(self, job: str) -> JobRun | None:
+        row = self._conn.execute(
+            "SELECT * FROM job_runs WHERE job = ? ORDER BY started_at DESC, run_id DESC LIMIT 1", (job,)
+        ).fetchone()
+        return self._row(row) if row else None
+
+    def last_started(
+        self, job: str, statuses: tuple[str, ...] | None = None, *, retry_warning: str | None = None,
+    ) -> datetime | None:
         sql = "SELECT MAX(started_at) AS t FROM job_runs WHERE job = ?"
         params: list[object] = [job]
         if statuses:
             sql += f" AND status IN ({', '.join('?' for _ in statuses)})"
             params.extend(statuses)
+        if retry_warning is not None:
+            sql += " AND NOT (status = 'warn' AND COALESCE(summary, '') = ?)"
+            params.append(retry_warning)
         row = self._conn.execute(sql, params).fetchone()
         return from_db_time(row["t"]) if row else None
 
-    def last_success(self, job: str) -> datetime | None:
-        return self.last_started(job, ("ok", "warn"))
+    def last_success(self, job: str, *, retry_warning: str | None = None) -> datetime | None:
+        return self.last_started(job, ("ok", "warn"), retry_warning=retry_warning)
 
     def delete_runs_before(self, before: datetime, dry_run: bool = False) -> int:
         cutoff = to_db_time(before)
