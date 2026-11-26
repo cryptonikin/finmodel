@@ -1,4 +1,4 @@
-"""CLI: python -m app {check|net-check|scheduler|runs|cleanup|version}."""
+"""CLI: python -m app {check|net-check|tinvest-accounts|scheduler|runs|cleanup|version}."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from app.db import Database
 from app.logging_setup import setup_logging
 from app.scheduler import ScheduleError, Scheduler, run_job
 from app.settings import Settings, SettingsError
+from app.tinvest_accounts import AccountsClient, run_tinvest_accounts
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -21,6 +22,7 @@ def _parser() -> argparse.ArgumentParser:
     c = sub.add_parser("check", help="проверка таблиц (только чтение)")
     c.add_argument("--json", action="store_true", help="вывод в JSON")
     sub.add_parser("net-check", help="проверка страны выхода в интернет")
+    sub.add_parser("tinvest-accounts", help="проверка токена Т-Инвестиций (транспорт пока не подключён)")
     sub.add_parser("scheduler", help="фоновый планировщик с догоном")
     r = sub.add_parser("runs", help="последние запуски задач")
     r.add_argument("--last", type=int, default=20)
@@ -43,11 +45,19 @@ def _print_runs(ctx: AppContext, last: int) -> None:
               f"{dur:>5} {r.rows_read:>6} {r.rows_written:>6}  {r.summary}")
 
 
-def main(argv: Sequence[str] | None = None, ctx: AppContext | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    ctx: AppContext | None = None,
+    *,
+    accounts_client: AccountsClient | None = None,
+) -> int:
     args = _parser().parse_args(argv)
     if args.command == "version":
         print(f"finmodel {__version__}")
         return 0
+
+    if args.command == "tinvest-accounts":
+        return run_tinvest_accounts(settings=ctx.settings if ctx is not None else None, client=accounts_client)
 
     if args.command == "net-check":
         from app.net_check import load_net_check_config, run_net_check

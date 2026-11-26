@@ -42,6 +42,9 @@ Thumbs.db
 .vscode/
 
 # --- только для образа ---
+vendor/
+certs/*.cer
+!certs/Russian_Trusted_Root_CA.cer
 .git
 .gitignore
 .github/

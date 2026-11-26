@@ -9,15 +9,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FINMODEL_CONFIG_DIR=/app/config \
     TZ=Europe/Moscow
 
-# Корневой сертификат Минцифры — включается в Ф1 (файл + проверка SHA-256, см. certs/README.md).
-# Проверку TLS НИКОГДА не отключать.
-# COPY certs/russian_trusted_root_ca.crt /usr/local/share/ca-certificates/russian_trusted_root_ca.crt
-# RUN echo "<SHA-256>  /usr/local/share/ca-certificates/russian_trusted_root_ca.crt" | sha256sum -c - \
-#     && update-ca-certificates
-
 # Системная tzdata: время МСК для ОС (ротация логов в полночь по Москве), не только для Python.
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates tzdata \
     && ln -sf /usr/share/zoneinfo/Europe/Moscow /etc/localtime \
     && echo "Europe/Moscow" > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
@@ -28,6 +22,15 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && groupadd --system --gid 10001 finmodel \
     && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin finmodel \
     && mkdir -p /data && chown 10001:10001 /data
+
+# Добавляем только корень, после скачивания зависимостей. Несовпадение DER SHA-256 останавливает сборку.
+COPY certs/Russian_Trusted_Root_CA.cer certs/prepare_root_ca.py /tmp/finmodel-ca/
+RUN python /tmp/finmodel-ca/prepare_root_ca.py /tmp/finmodel-ca/Russian_Trusted_Root_CA.cer \
+        /usr/local/share/ca-certificates/russian_trusted_root_ca.crt \
+    && update-ca-certificates \
+    && mkdir -p /etc/finmodel \
+    && sha256sum /etc/ssl/certs/ca-certificates.crt > /etc/finmodel/ca-certificates.sha256 \
+    && rm /tmp/finmodel-ca/Russian_Trusted_Root_CA.cer /tmp/finmodel-ca/prepare_root_ca.py
 
 COPY app/ /app/app/
 COPY config/ /app/config/
